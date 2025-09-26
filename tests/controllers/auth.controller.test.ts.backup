@@ -1,0 +1,340 @@
+import { Request, Response, NextFunction } from 'express';
+import { register, login, refresh, logout } from '../../src/controllers/auth.controller';
+import { Users } from '../../src/models/users.model';
+import { RefreshTokens } from '../../src/models/refresh_tokens.model';
+import bcrypt from 'bcrypt';
+import jwt from 'jsonwebtoken';
+
+jest.mock('../../src/models/users.model');
+jest.mock('../../src/models/refresh_tokens.model');
+jest.mock('bcrypt');
+jest.mock('jsonwebtoken');
+jest.mock('../../src/utils/token.utils');
+
+const MockUsers = Users as jest.Mocked<typeof Users>;
+const MockRefreshTokens = RefreshTokens as jest.Mocked<typeof RefreshTokens>;
+const mockBcrypt = bcrypt as jest.Mocked<typeof bcrypt>;
+const mockJwt = jwt as jest.Mocked<typeof jwt>;
+
+const mockCreateToken = jest.fn();
+const mockCreateRefreshToken = jest.fn();
+jest.doMock('../../src/utils/token.utils', () => ({
+  createToken: mockCreateToken,
+  createRefreshToken: mockCreateRefreshToken
+}));
+
+describe('Auth Controller', () => {
+  let req: Partial<Request>;
+  let res: Partial<Response>;
+  let next: NextFunction;
+
+  beforeEach(() => {
+    req = {
+      body: {}
+    };
+    res = {
+      status: jest.fn().mockReturnThis(),
+      json: jest.fn().mockReturnThis()
+    };
+    next = jest.fn();
+    jest.clearAllMocks();
+  });
+
+  describe('register', () => {
+    const validRegistrationData = {
+      first_name: 'John',
+      last_name: 'Doe',
+      email: 'john@test.com',
+      password: 'password123',
+      role: 'Student'
+    };
+
+    it('should register a new user successfully', async () => {
+      req.body = validRegistrationData;
+
+      const mockUser = {
+        id_user: 1,
+        ...validRegistrationData,
+        password_hash: 'hashed_password',
+        created_at: new Date(),
+        toJSON: jest.fn().mockReturnValue({
+          id_user: 1,
+          first_name: 'John',
+          last_name: 'Doe',
+          email: 'john@test.com',
+          role: 'Student',
+          created_at: new Date()
+        })
+      };
+
+      MockUsers.findOne = jest.fn().mockResolvedValue(null);
+      mockBcrypt.hash = jest.fn().mockResolvedValue('hashed_password');
+      MockUsers.create = jest.fn().mockResolvedValue(mockUser);
+      mockCreateToken.mockReturnValue('access_token');
+      mockCreateRefreshToken.mockReturnValue('refresh_token');
+      MockRefreshTokens.create = jest.fn().mockResolvedValue({});
+
+      await register(req as Request, res as Response);
+
+      expect(MockUsers.findOne).toHaveBeenCalledWith({ where: { email: 'john@test.com' } });
+      expect(mockBcrypt.hash).toHaveBeenCalledWith('password123', 10);
+      expect(MockUsers.create).toHaveBeenCalled();
+      expect(MockRefreshTokens.create).toHaveBeenCalled();
+      expect(res.status).toHaveBeenCalledWith(201);
+      expect(res.json).toHaveBeenCalledWith({
+        message: 'Utilisateur créé avec succès',
+        accessToken: 'access_token',
+        refreshToken: 'refresh_token',
+        user: expect.objectContaining({
+          id_user: 1,
+          email: 'john@test.com'
+        })
+      });
+    });
+
+    it('should return 400 if email already exists', async () => {
+      req.body = validRegistrationData;
+
+      const existingUser = { id_user: 1, email: 'john@test.com' };
+      MockUsers.findOne = jest.fn().mockResolvedValue(existingUser);
+
+      await register(req as Request, res as Response);
+
+      expect(res.status).toHaveBeenCalledWith(400);
+      expect(res.json).toHaveBeenCalledWith({
+        message: 'Cet email est déjà utilisé'
+      });
+      expect(MockUsers.create).not.toHaveBeenCalled();
+    });
+
+    it('should handle registration errors', async () => {
+      req.body = validRegistrationData;
+
+      MockUsers.findOne = jest.fn().mockResolvedValue(null);
+      MockUsers.create = jest.fn().mockRejectedValue(new Error('Database error'));
+
+      await register(req as Request, res as Response);
+
+      expect(res.status).toHaveBeenCalledWith(500);
+      expect(res.json).toHaveBeenCalledWith({
+        message: 'Erreur lors de l\'inscription',
+        error: 'Database error'
+      });
+    });
+  });
+
+  describe('login', () => {
+    const validLoginData = {
+      email: 'john@test.com',
+      password: 'password123'
+    };
+
+    it('should login successfully with valid credentials', async () => {
+      req.body = validLoginData;
+
+      const mockUser = {
+        id_user: 1,
+        email: 'john@test.com',
+        password_hash: 'hashed_password',
+        role: 'Student',
+        toJSON: jest.fn().mockReturnValue({
+          id_user: 1,
+          email: 'john@test.com',
+          role: 'Student'
+        })
+      };
+
+      MockUsers.findOne = jest.fn().mockResolvedValue(mockUser);
+      mockBcrypt.compare = jest.fn().mockResolvedValue(true);
+      mockCreateToken.mockReturnValue('access_token');
+      mockCreateRefreshToken.mockReturnValue('refresh_token');
+      MockRefreshTokens.create = jest.fn().mockResolvedValue({});
+
+      await login(req as Request, res as Response);
+
+      expect(MockUsers.findOne).toHaveBeenCalledWith({ where: { email: 'john@test.com' } });
+      expect(mockBcrypt.compare).toHaveBeenCalledWith('password123', 'hashed_password');
+      expect(res.json).toHaveBeenCalledWith({
+        message: 'Connexion réussie',
+        accessToken: 'access_token',
+        refreshToken: 'refresh_token',
+        user: expect.objectContaining({
+          id_user: 1,
+          email: 'john@test.com'
+        })
+      });
+    });
+
+    it('should return 400 if email or password is missing', async () => {
+      req.body = { email: 'john@test.com' };
+
+      await login(req as Request, res as Response);
+
+      expect(res.status).toHaveBeenCalledWith(400);
+      expect(res.json).toHaveBeenCalledWith({
+        message: 'Email et mot de passe requis'
+      });
+    });
+
+    it('should return 401 if user not found', async () => {
+      req.body = validLoginData;
+      MockUsers.findOne = jest.fn().mockResolvedValue(null);
+
+      await login(req as Request, res as Response);
+
+      expect(res.status).toHaveBeenCalledWith(401);
+      expect(res.json).toHaveBeenCalledWith({
+        message: 'Email ou mot de passe incorrect'
+      });
+    });
+
+    it('should return 401 if password is incorrect', async () => {
+      req.body = validLoginData;
+
+      const mockUser = {
+        id_user: 1,
+        email: 'john@test.com',
+        password_hash: 'hashed_password',
+        role: 'Student'
+      };
+
+      MockUsers.findOne = jest.fn().mockResolvedValue(mockUser);
+      mockBcrypt.compare = jest.fn().mockResolvedValue(false);
+
+      await login(req as Request, res as Response);
+
+      expect(res.status).toHaveBeenCalledWith(401);
+      expect(res.json).toHaveBeenCalledWith({
+        message: 'Email ou mot de passe incorrect'
+      });
+    });
+  });
+
+  describe('refresh', () => {
+    it('should refresh access token successfully', async () => {
+      req.body = { refreshToken: 'valid_refresh_token' };
+
+      const mockDecodedToken = { userId: 1 };
+      const mockStoredToken = {
+        token: 'valid_refresh_token',
+        id_user: 1,
+        expires_at: new Date(Date.now() + 24 * 60 * 60 * 1000),
+        revoked_at: null
+      };
+
+      const mockUser = {
+        id_user: 1,
+        email: 'john@test.com',
+        role: 'Student'
+      };
+
+      mockJwt.verify = jest.fn().mockReturnValue(mockDecodedToken);
+      MockRefreshTokens.findOne = jest.fn().mockResolvedValue(mockStoredToken);
+      MockUsers.findByPk = jest.fn().mockResolvedValue(mockUser);
+      mockCreateToken.mockReturnValue('new_access_token');
+
+      await refresh(req as Request, res as Response);
+
+      expect(mockJwt.verify).toHaveBeenCalledWith(
+        'valid_refresh_token',
+        process.env.SECRET_REFRESHTOKEN_KEY
+      );
+      expect(MockRefreshTokens.findOne).toHaveBeenCalledWith({
+        where: { token: 'valid_refresh_token', id_user: 1 }
+      });
+      expect(res.json).toHaveBeenCalledWith({
+        message: 'Access token renouvelé',
+        accessToken: 'new_access_token'
+      });
+    });
+
+    it('should return 400 if refresh token is missing', async () => {
+      req.body = {};
+
+      await refresh(req as Request, res as Response);
+
+      expect(res.status).toHaveBeenCalledWith(400);
+      expect(res.json).toHaveBeenCalledWith({
+        message: 'Refresh token requis'
+      });
+    });
+
+    it('should return 401 if refresh token is invalid', async () => {
+      req.body = { refreshToken: 'invalid_token' };
+
+      mockJwt.verify = jest.fn().mockImplementation(() => {
+        throw new jwt.JsonWebTokenError('Invalid token');
+      });
+
+      await refresh(req as Request, res as Response);
+
+      expect(res.status).toHaveBeenCalledWith(401);
+      expect(res.json).toHaveBeenCalledWith({
+        message: 'Refresh token invalide'
+      });
+    });
+
+    it('should return 401 if refresh token is expired', async () => {
+      req.body = { refreshToken: 'expired_token' };
+
+      mockJwt.verify = jest.fn().mockImplementation(() => {
+        throw new jwt.TokenExpiredError('Token expired', new Date());
+      });
+
+      await refresh(req as Request, res as Response);
+
+      expect(res.status).toHaveBeenCalledWith(401);
+      expect(res.json).toHaveBeenCalledWith({
+        message: 'Refresh token expiré'
+      });
+    });
+  });
+
+  describe('logout', () => {
+    it('should logout successfully', async () => {
+      req.body = { refreshToken: 'valid_refresh_token' };
+
+      const mockStoredToken = {
+        token: 'valid_refresh_token',
+        revoked_at: null,
+        save: jest.fn().mockResolvedValue(true)
+      };
+
+      MockRefreshTokens.findOne = jest.fn().mockResolvedValue(mockStoredToken);
+
+      await logout(req as Request, res as Response);
+
+      expect(MockRefreshTokens.findOne).toHaveBeenCalledWith({
+        where: { token: 'valid_refresh_token' }
+      });
+      expect(mockStoredToken.save).toHaveBeenCalled();
+      expect(res.json).toHaveBeenCalledWith({
+        message: 'Déconnexion réussie'
+      });
+    });
+
+    it('should return 400 if refresh token is missing', async () => {
+      req.body = {};
+
+      await logout(req as Request, res as Response);
+
+      expect(res.status).toHaveBeenCalledWith(400);
+      expect(res.json).toHaveBeenCalledWith({
+        message: 'Refresh token requis'
+      });
+    });
+
+    it('should return 404 if refresh token not found', async () => {
+      req.body = { refreshToken: 'nonexistent_token' };
+
+      MockRefreshTokens.findOne = jest.fn().mockResolvedValue(null);
+
+      await logout(req as Request, res as Response);
+
+      expect(res.status).toHaveBeenCalledWith(404);
+      expect(res.json).toHaveBeenCalledWith({
+        message: 'Refresh token non trouvé'
+      });
+    });
+  });
+});

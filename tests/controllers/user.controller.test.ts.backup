@@ -1,0 +1,249 @@
+import request from 'supertest';
+import { testApp, mockUsers, getAuthHeaders, expectSuccessResponse, expectErrorResponse, makeAuthenticatedRequest } from '../utils/testHelpers';
+import { Users } from '../../src/models/users.model';
+
+jest.mock('../../src/models/users.model');
+const MockUsers = Users as jest.Mocked<typeof Users>;
+
+describe('User Controller', () => {
+  beforeEach(() => {
+    jest.clearAllMocks();
+  });
+
+  describe('POST /api/users', () => {
+    const validUserData = {
+      first_name: 'John',
+      last_name: 'Doe',
+      email: 'john.doe@test.com',
+      password: 'TestPassword123',
+      role: 'Student'
+    };
+
+    it('should create a new user successfully', async () => {
+      const mockCreatedUser = {
+        id_user: 1,
+        ...validUserData,
+        password_hash: 'hashed_password',
+        created_at: new Date(),
+        toJSON: jest.fn().mockReturnValue({
+          id_user: 1,
+          first_name: 'John',
+          last_name: 'Doe',
+          email: 'john.doe@test.com',
+          role: 'Student',
+          created_at: new Date(),
+          password_hash: 'hashed_password'
+        })
+      };
+
+      MockUsers.create = jest.fn().mockResolvedValue(mockCreatedUser);
+
+      const response = await request(testApp)
+        .post('/api/users')
+        .send(validUserData)
+        .expect(201);
+
+      expectSuccessResponse(response);
+      expect(response.body.data).not.toHaveProperty('password_hash');
+      expect(MockUsers.create).toHaveBeenCalledWith({
+        first_name: 'John',
+        last_name: 'Doe',
+        email: 'john.doe@test.com',
+        role: 'Student',
+        password_hash: expect.any(String)
+      });
+    });
+
+    it('should fail when password is missing', async () => {
+      const invalidData = { ...validUserData };
+      delete (invalidData as any).password;
+
+      const response = await request(testApp)
+        .post('/api/users')
+        .send(invalidData)
+        .expect(400);
+
+      expectErrorResponse(response, 'mot de passe');
+    });
+
+    it('should handle database errors', async () => {
+      MockUsers.create = jest.fn().mockRejectedValue(new Error('Database error'));
+
+      const response = await request(testApp)
+        .post('/api/users')
+        .send(validUserData)
+        .expect(500);
+
+      expectErrorResponse(response);
+    });
+  });
+
+  describe('GET /api/users', () => {
+    it('should return all users without password hashes', async () => {
+      const mockUsers = [
+        {
+          id_user: 1,
+          first_name: 'John',
+          last_name: 'Doe',
+          email: 'john@test.com',
+          role: 'Student',
+          created_at: new Date()
+        },
+        {
+          id_user: 2,
+          first_name: 'Jane',
+          last_name: 'Smith',
+          email: 'jane@test.com',
+          role: 'Teacher',
+          created_at: new Date()
+        }
+      ];
+
+      MockUsers.findAll = jest.fn().mockResolvedValue(mockUsers);
+
+      const response = await makeAuthenticatedRequest('get', '/api/users', 'teacher')
+        .expect(200);
+
+      expectSuccessResponse(response);
+      expect(response.body.count).toBe(2);
+      expect(response.body.data).toHaveLength(2);
+      expect(MockUsers.findAll).toHaveBeenCalledWith({
+        attributes: { exclude: ['password_hash'] }
+      });
+    });
+
+    it('should handle empty user list', async () => {
+      MockUsers.findAll = jest.fn().mockResolvedValue([]);
+
+      const response = await makeAuthenticatedRequest('get', '/api/users', 'teacher')
+        .expect(200);
+
+      expectSuccessResponse(response);
+      expect(response.body.count).toBe(0);
+      expect(response.body.data).toHaveLength(0);
+    });
+  });
+
+  describe('GET /api/users/:id', () => {
+    it('should return a specific user', async () => {
+      const mockUser = {
+        id_user: 1,
+        first_name: 'John',
+        last_name: 'Doe',
+        email: 'john@test.com',
+        role: 'Student',
+        created_at: new Date()
+      };
+
+      MockUsers.findByPk = jest.fn().mockResolvedValue(mockUser);
+
+      const response = await makeAuthenticatedRequest('get', '/api/users/1', 'teacher')
+        .expect(200);
+
+      expectSuccessResponse(response);
+      expect(response.body.data).toMatchObject(mockUser);
+      expect(MockUsers.findByPk).toHaveBeenCalledWith(1, {
+        attributes: { exclude: ['password_hash'] }
+      });
+    });
+
+    it('should return 404 for non-existent user', async () => {
+      MockUsers.findByPk = jest.fn().mockResolvedValue(null);
+
+      const response = await makeAuthenticatedRequest('get', '/api/users/999', 'teacher')
+        .expect(404);
+
+      expectErrorResponse(response, 'non trouvé');
+    });
+  });
+
+  describe('PUT /api/users/:id', () => {
+    it('should update user successfully', async () => {
+      const updateData = {
+        first_name: 'John Updated',
+        last_name: 'Doe Updated'
+      };
+
+      const mockUpdatedUser = {
+        id_user: 1,
+        ...updateData,
+        email: 'john@test.com',
+        role: 'Student',
+        created_at: new Date(),
+        updated_at: new Date()
+      };
+
+      MockUsers.update = jest.fn().mockResolvedValue([1]);
+      MockUsers.findByPk = jest.fn().mockResolvedValue(mockUpdatedUser);
+
+      const response = await makeAuthenticatedRequest('put', '/api/users/1', 'teacher', updateData)
+        .expect(200);
+
+      expectSuccessResponse(response);
+      expect(response.body.data).toMatchObject(updateData);
+      expect(MockUsers.update).toHaveBeenCalledWith(
+        updateData,
+        { where: { id_user: 1 } }
+      );
+    });
+
+    it('should update password with hashing', async () => {
+      const updateData = {
+        password: 'NewPassword123'
+      };
+
+      MockUsers.update = jest.fn().mockResolvedValue([1]);
+      MockUsers.findByPk = jest.fn().mockResolvedValue({
+        id_user: 1,
+        first_name: 'John',
+        last_name: 'Doe',
+        email: 'john@test.com',
+        role: 'Student'
+      });
+
+      const response = await makeAuthenticatedRequest('put', '/api/users/1', 'teacher', updateData)
+        .expect(200);
+
+      expectSuccessResponse(response);
+      expect(MockUsers.update).toHaveBeenCalledWith(
+        expect.objectContaining({
+          password_hash: expect.any(String)
+        }),
+        { where: { id_user: 1 } }
+      );
+    });
+
+    it('should return 404 for non-existent user', async () => {
+      MockUsers.update = jest.fn().mockResolvedValue([0]);
+
+      const response = await makeAuthenticatedRequest('put', '/api/users/999', 'teacher', { first_name: 'Updated' })
+        .expect(404);
+
+      expectErrorResponse(response, 'non trouvé');
+    });
+  });
+
+  describe('DELETE /api/users/:id', () => {
+    it('should delete user successfully', async () => {
+      MockUsers.destroy = jest.fn().mockResolvedValue(1);
+
+      const response = await makeAuthenticatedRequest('delete', '/api/users/1', 'teacher')
+        .expect(200);
+
+      expectSuccessResponse(response);
+      expect(response.body.message).toContain('supprimé');
+      expect(MockUsers.destroy).toHaveBeenCalledWith({
+        where: { id_user: 1 }
+      });
+    });
+
+    it('should return 404 for non-existent user', async () => {
+      MockUsers.destroy = jest.fn().mockResolvedValue(0);
+
+      const response = await makeAuthenticatedRequest('delete', '/api/users/999', 'teacher')
+        .expect(404);
+
+      expectErrorResponse(response, 'non trouvé');
+    });
+  });
+});
